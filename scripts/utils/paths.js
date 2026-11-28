@@ -19,6 +19,10 @@ function getAllUserHomes() {
     const currentHome = os.homedir();
     if (currentHome) homes.add(currentHome);
 
+    // Test sandbox (helpers/isolation_guard.js#createHermeticEnv): never enumerate
+    // real user homes — it would let unmocked code read the live credentials.
+    if (process.env.AGY_HERMETIC_HOME) return Array.from(homes);
+
     if (process.platform === 'win32') {
         const usersRoot = process.env.SystemDrive ? path.join(process.env.SystemDrive + path.sep, 'Users') : 'C:\\Users';
         if (fs.existsSync(usersRoot)) {
@@ -206,6 +210,9 @@ function getTranscriptPath(convId) {
  * (/home/<username>) from /etc/passwd so we can locate profiles saved there.
  */
 function getRealUserHome() {
+    // Test sandbox: never resolve the real home through $USER/LOGNAME + /etc/passwd.
+    // Defense-in-depth on top of createHermeticEnv() neutralizing USER/LOGNAME.
+    if (process.env.AGY_HERMETIC_HOME) return null;
     try {
         const username = process.env.USER || process.env.LOGNAME;
         if (username && process.platform === 'linux') {

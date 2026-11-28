@@ -99,6 +99,31 @@ const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'
 assert.strictEqual(pkg.scripts.patch, 'node scripts/manage_patch.js --patch', 'npm run patch must use cross-platform node runner');
 console.log('  [✓] package.json patch command is 100% cross-platform');
 
+// 5b. npm test must route through the hermetic runner (single entry point)
+console.log('\n--- Test 5b: npm test uses the hermetic suite runner ---');
+assert.strictEqual(pkg.scripts.test, 'node scripts/tests/run_all.js',
+    'npm test must run scripts/tests/run_all.js (sandboxed HOME + isolation guard)');
+assert.ok(fs.existsSync(path.join(__dirname, 'run_all.js')), 'scripts/tests/run_all.js must exist');
+assert.ok(fs.existsSync(path.join(__dirname, 'helpers', 'isolation_guard.js')),
+    'scripts/tests/helpers/isolation_guard.js must exist');
+
+// 5c. No test suite may be silently skipped by the runner's exclusion list
+console.log('\n--- Test 5c: run_all.js suite discovery parity ---');
+const runAllCode = fs.readFileSync(path.join(__dirname, 'run_all.js'), 'utf8');
+assert.ok(/readdirSync\(TESTS_DIR\)/.test(runAllCode),
+    'run_all.js must discover suites from the directory instead of a hand-maintained array');
+const discovered = fs.readdirSync(__dirname)
+    .filter(f => /^test_.*\.js$/.test(f))
+    .sort();
+assert.ok(discovered.length >= 55, `Expected at least 55 suites on disk, found ${discovered.length}`);
+const excludedMatch = runAllCode.match(/EXCLUDED_SUITES\s*=\s*new Set\(\[([\s\S]*?)\]\)/);
+const excluded = excludedMatch
+    ? excludedMatch[1].split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+assert.strictEqual(excluded.length, 0,
+    `Suite discovery must have no exclusions so every test_*.js runs in CI; found: ${excluded.join(', ')}`);
+console.log(`  [✓] Runner auto-discovers all ${discovered.length} test_*.js suites (no drift possible)`);
+
 // 6. Verify W4 SettingsTabObserver SSOT (no duplicated findSettingsElements)
 console.log('\n--- Test 6: SettingsTabObserver SSOT (W4) ---');
 const tabBaseCode = fs.readFileSync(path.join(__dirname, '../ui/settings_tab_base.js'), 'utf8');

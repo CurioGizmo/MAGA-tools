@@ -17,6 +17,20 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
+const {
+    snapshotSensitivePaths,
+    diffSensitiveSnapshots
+} = require('./helpers/isolation_guard');
+
+// Guard the REAL user home even when the runner sandboxes HOME (AGY_REAL_HOME).
+const REAL_HOME = process.env.AGY_REAL_HOME || os.homedir();
+const GUARD_STRICT = process.env.AGY_TEST_GUARD_STRICT !== '0';
+// A sandboxed child has a fake APPDATA; use the real Windows layout when provided.
+const REAL_LAYOUT = {
+    appData: process.env.AGY_REAL_APPDATA || undefined,
+    localAppData: process.env.AGY_REAL_LOCALAPPDATA || undefined
+};
+const realSensitiveBefore = snapshotSensitivePaths(REAL_HOME, REAL_LAYOUT);
 
 // Setup hermetic temporary directory
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-prelogin-test-'));
@@ -57,6 +71,8 @@ Module.prototype.require = function(id) {
 const prelogin = require('../patches/prelogin/selector');
 prelogin._setAppStoragePathsForTesting([testStoragePath]);
 prelogin._setProfilesDirForTesting(testProfilesDir);
+prelogin._setActiveTokenPathForTesting(testTokenPath);
+prelogin._setCredStoreForTesting({ read: () => null, write: () => true, delete: () => true });
 
 // Helpers for test profiles
 function createTestProfile(email, name, credData, metaData = {}) {
@@ -81,8 +97,7 @@ async function runTests() {
     // -------------------------------------------------------------
     console.log('1. Testing getActiveEmail null-safety...');
     // When file does not exist, must return null (not fall back to storage when token is gone)
-    prelogin.getActiveEmail();
-    // Default active token path is ~/.gemini/jetski-standalone-oauth-token
+    assert.strictEqual(prelogin.getActiveEmail(), null, 'getActiveEmail must return null when no token exists');
     console.log('  [✓] getActiveEmail executed safely');
 
     // -------------------------------------------------------------
@@ -286,16 +301,83 @@ async function runTests() {
     prelogin._setCredStoreForTesting(null);
     prelogin._setAppStoragePathsForTesting(null);
     prelogin._setProfilesDirForTesting(null);
+    prelogin._setActiveTokenPathForTesting(null);
     console.log('  [✓] switchToProfile successfully writes new credentials to OS store and app_storage');
 
-    // Cleanup hermetic temp directory
+    // -------------------------------------------------------------
+    // Test 9: Mock credStore isolation without customTokenPath
+    // -------------------------------------------------------------
+    console.log('\n9. Testing mock credStore isolation (must never touch real disk token)...');
+    let isolatedStoreData = null;
+    const isolatedMockStore = {
+        read: () => isolatedStoreData,
+        write: (secret) => { isolatedStoreData = secret; return true; },
+        delete: () => { isolatedStoreData = null; return true; }
+    };
+    prelogin._setCredStoreForTesting(isolatedMockStore);
+    prelogin._setActiveTokenPathForTesting(null);
+    prelogin._setProfilesDirForTesting(testProfilesDir);
+    prelogin._setAppStoragePathsForTesting([testStoragePath]);
+
+    assert.strictEqual(prelogin.getActiveCredentialRaw(), null, 'Empty mock store must not fall back to real disk token');
+    prelogin.setActiveCredentialRaw(JSON.stringify({ token: { access_token: 'iso_at', refresh_token: 'iso_rt' }, email: 'iso@example.com' }));
+    assert.ok(isolatedStoreData && isolatedStoreData.includes('iso@example.com'), 'Mock store must receive payload');
+    prelogin.clearActiveCredential();
+    assert.strictEqual(isolatedStoreData, null, 'Mock store must be cleared');
+
+    const realDiffs = diffSensitiveSnapshots(realSensitiveBefore, snapshotSensitivePaths(REAL_HOME, REAL_LAYOUT));
+    if (realDiffs.length > 0) {
+        const message = `[ISOLATION VIOLATION] test_prelogin_selector.js modified real user credentials/config:\n  - ${realDiffs.map(d => d.message).join('\n  - ')}`;
+        if (GUARD_STRICT) throw new Error(message);
+        console.warn(`[WARN] ${message}`);
+    }
+    console.log('  [✓] Real user credentials and profiles remained untouched');
+
+    // -------------------------------------------------------------
+    // Test 10: Armed test mode blocks every real-home write path
+    // -------------------------------------------------------------
+    console.log('\n10. Testing write gates (profiles / app_storage / backup)...');
+    const gateProbe = createTestProfile('gate_probe@gmail.com', 'Gate Probe', {
+        token: { access_token: 'gp_at', refresh_token: 'gp_rt' },
+        email: 'gate_probe@gmail.com'
+    });
+    // Armed mode WITHOUT any path seam: real-home targets must stay untouched.
+    prelogin._setProfilesDirForTesting(null);
+    prelogin._setAppStoragePathsForTesting(null);
+    prelogin._setCredStoreForTesting({ read: () => null, write: () => true, delete: () => true });
+
+    const statOf = (p) => {
+        try {
+            const st = fs.statSync(p);
+            return { p, size: st.size, mtimeMs: st.mtimeMs };
+        } catch (_) {
+            return { p, missing: true };
+        }
+    };
+    const storageCandidates = prelogin.getAllAppStoragePaths();
+    const storageBefore = storageCandidates.map(statOf);
+
+    prelogin.updateAppStorageEmail('leak@example.com');
+
+    assert.deepStrictEqual(storageCandidates.map(statOf), storageBefore,
+        'updateAppStorageEmail must not write any real app_storage.json while test mode is armed without a seam');
+    assert.deepStrictEqual(prelogin.getSavedProfiles(), [],
+        'Profile discovery must stay empty while armed without a profiles-dir seam');
+    assert.ok(fs.existsSync(path.join(gateProbe, 'credentials.json')), 'Fixture profile must remain intact');
+    console.log('  [✓] profiles/app_storage writes are blocked while test mode is armed');
+
+    // Cleanup hermetic temp directory & testing hooks
+    prelogin._setCredStoreForTesting(null);
+    prelogin._setAppStoragePathsForTesting(null);
+    prelogin._setProfilesDirForTesting(null);
+    prelogin._setActiveTokenPathForTesting(null);
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
 
     console.log('\n=== ALL PRE-LOGIN SELECTOR TESTS PASSED! ✓ ===');
 }
 
-
 runTests().catch(err => {
     console.error('Test failed:', err);
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     process.exit(1);
 });

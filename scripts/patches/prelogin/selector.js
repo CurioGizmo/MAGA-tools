@@ -26,7 +26,11 @@ try {
 } catch (_) {
     try {
         accountLockModule = require('./account_lock');
-    } catch (__) {}
+    } catch (__) {
+        try {
+            accountLockModule = require('../account/account_lock');
+        } catch (___) {}
+    }
 }
 
 let pathsModule = null;
@@ -128,7 +132,27 @@ function decodeJwtPayload(jwtString) {
     }
 }
 
+// ─── Test seams ──────────────────────────────────────────────────────────────
+// Every seam below arms `testModeArmed`, which blocks all real-home writes for the
+// rest of the process. A suite that injects a mock store can therefore never leak
+// into ~/.gemini/profiles, ~/.config/Antigravity*/app_storage.json or the token.
+
+let testModeArmed = false;
+
+let customActiveTokenPath = null;
+
+/**
+ * Pass an isolated token path, or null to explicitly disable the disk token file.
+ * Distinguishes "not configured" from an explicit null so an accidental ''
+ * can never silently fall back to the user's real credentials.
+ */
+function _setActiveTokenPathForTesting(tokenPath) {
+    customActiveTokenPath = tokenPath || null;
+    testModeArmed = true;
+}
+
 function getActiveTokenPath() {
+    if (customActiveTokenPath) return customActiveTokenPath;
     return path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token');
 }
 
@@ -143,6 +167,7 @@ let customCredStore = null;
 
 function _setCredStoreForTesting(store) {
     customCredStore = store;
+    testModeArmed = true;
 }
 
 function getActiveCredStore() {
@@ -153,6 +178,22 @@ function getActiveCredStore() {
         } catch (_) {}
     }
     return null;
+}
+
+// Guarded write targets. In production `testModeArmed` is false, so behaviour is unchanged.
+function shouldTouchDiskTokenFile() {
+    if (customActiveTokenPath) return true;
+    return !testModeArmed;
+}
+
+function shouldWriteProfiles() {
+    if (customProfilesDir) return true;
+    return !testModeArmed;
+}
+
+function shouldWriteAppStorage() {
+    if (customAppStoragePaths) return true;
+    return !testModeArmed;
 }
 
 function getActiveCredentialRaw() {
@@ -166,6 +207,9 @@ function getActiveCredentialRaw() {
         } catch (e) {
             console.warn('[PreLoginSelector] Failed to read from credStore:', e.message);
         }
+    }
+    if (!shouldTouchDiskTokenFile()) {
+        return null;
     }
     const tokenPath = getActiveTokenPath();
     if (fs.existsSync(tokenPath)) {
@@ -186,6 +230,9 @@ function setActiveCredentialRaw(raw) {
         } catch (e) {
             console.warn('[PreLoginSelector] Failed to write to credStore:', e.message);
         }
+    }
+    if (!shouldTouchDiskTokenFile()) {
+        return storeOk;
     }
     try {
         const activeToken = getActiveTokenPath();
@@ -209,6 +256,9 @@ function clearActiveCredential() {
             console.warn('[PreLoginSelector] Failed to delete from credStore:', e.message);
         }
     }
+    if (!shouldTouchDiskTokenFile()) {
+        return;
+    }
     try {
         const activeToken = getActiveTokenPath();
         if (fs.existsSync(activeToken)) {
@@ -221,16 +271,23 @@ let customAppStoragePaths = null;
 
 function _setAppStoragePathsForTesting(paths) {
     customAppStoragePaths = paths;
+    testModeArmed = true;
 }
 
 let customProfilesDir = null;
 
 function _setProfilesDirForTesting(dir) {
     customProfilesDir = dir;
+    testModeArmed = true;
 }
 
 function getProfilesDir() {
     if (customProfilesDir) return customProfilesDir;
+    if (testModeArmed) {
+        // Never let an armed test reach the real profiles dir (paths.getProfilesDir()
+        // creates it as a side effect).
+        return path.join(os.homedir(), '.gemini', 'antigravity', 'profiles');
+    }
     if (pathsModule && pathsModule.getProfilesDir) {
         try {
             return pathsModule.getProfilesDir();
@@ -264,6 +321,7 @@ function getAllAppStoragePaths() {
 }
 
 function updateAppStorageEmail(email) {
+    if (!shouldWriteAppStorage()) return;
     for (const storagePath of getAllAppStoragePaths()) {
         if (!fs.existsSync(storagePath)) continue;
         try {
@@ -320,6 +378,7 @@ function getActiveEmail(storageManager = null) {
 // ─── Profile discovery & Auto-sync ───────────────────────────────────────────
 
 function syncActiveTokenToProfiles() {
+    if (!shouldWriteProfiles()) return;
     const raw = getActiveCredentialRaw();
     if (!raw) return;
     try {
@@ -383,6 +442,8 @@ function syncActiveTokenToProfiles() {
 
 function getAllProfilesCandidateDirs() {
     if (customProfilesDir) return [customProfilesDir];
+    // An armed test must never enumerate the real user's profile dirs.
+    if (testModeArmed) return [];
     const dirs = new Set();
     dirs.add(getProfilesDir());
 
@@ -481,6 +542,7 @@ function getSavedProfiles(storageManager = null) {
 // ─── Token switching with safe backup ─────────────────────────────────────────
 
 function backupCurrentToken() {
+    if (!shouldWriteProfiles()) return;
     const raw = getActiveCredentialRaw();
     if (!raw) return;
     try {
@@ -545,14 +607,18 @@ function switchToProfile(chosen, storageManager = null) {
     }
 
     // 3. Update lastActiveAt in profile.json
-    try {
-        const metaPath = path.join(chosen.profileDir, 'profile.json');
-        if (fs.existsSync(metaPath)) {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-            meta.lastActiveAt = new Date().toISOString();
-            fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600, encoding: 'utf8' });
-        }
-    } catch (_) {}
+    if (!shouldWriteProfiles()) {
+        // Armed test mode without an explicit profiles seam: never touch a real profile dir.
+    } else {
+        try {
+            const metaPath = path.join(chosen.profileDir, 'profile.json');
+            if (fs.existsSync(metaPath)) {
+                const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                meta.lastActiveAt = new Date().toISOString();
+                fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600, encoding: 'utf8' });
+            }
+        } catch (_) {}
+    }
 
     // 4. Sync lastLoginUsername in storageManager and app_storage.json
     try {
@@ -838,6 +904,7 @@ module.exports = {
     getProfilesDir,
     _setCredStoreForTesting,
     _setAppStoragePathsForTesting,
-    _setProfilesDirForTesting
+    _setProfilesDirForTesting,
+    _setActiveTokenPathForTesting
 };
 
