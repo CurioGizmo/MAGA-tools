@@ -115,7 +115,33 @@ function getPatchManifest() {
 }
 
 /**
- * Checks whether the given Antigravity version matches tested versions.
+ * Parses major and minor numeric components from a semver-like string.
+ */
+function parseMajorMinor(version) {
+    if (!version || typeof version !== 'string') return null;
+    const m = version.trim().match(/^(\d+)\.(\d+)(?:\.\d+)?/);
+    if (!m) return null;
+    return Number(m[1]) * 10000 + Number(m[2]);
+}
+
+/**
+ * Checks whether a version falls within the supported [minMajor.minMinor .. maxMajor.maxMinor]
+ * range derived from testedVersions (ignoring patch-level differences such as 2.35.0 vs 2.35.x).
+ */
+function isVersionSupported(version, testedVersions, minTestedVersion = null) {
+    if (!version || !Array.isArray(testedVersions) || testedVersions.length === 0) return false;
+    if (testedVersions.includes(version)) return true;
+    const target = parseMajorMinor(version);
+    if (target === null) return false;
+    const testedNums = testedVersions.map(parseMajorMinor).filter((n) => n !== null);
+    if (testedNums.length === 0) return false;
+    const minNum = parseMajorMinor(minTestedVersion) ?? Math.min(...testedNums);
+    const maxNum = Math.max(...testedNums);
+    return target >= minNum && target <= maxNum;
+}
+
+/**
+ * Checks whether the given Antigravity version matches tested versions range.
  */
 function checkVersionCompatibility(version) {
     const manifest = getPatchManifest();
@@ -128,7 +154,7 @@ function checkVersionCompatibility(version) {
             warning: 'Не удалось определить версию Antigravity.'
         };
     }
-    const isTested = tested.includes(version);
+    const isTested = isVersionSupported(version, tested, manifest.minTestedVersion);
     return {
         isTested,
         version,
@@ -141,5 +167,6 @@ module.exports = {
     getAntigravityVersion,
     getAsarVersionFromFile,
     getPatchManifest,
+    isVersionSupported,
     checkVersionCompatibility
 };

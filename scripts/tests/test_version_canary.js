@@ -89,6 +89,22 @@ async function createMockAsar(file, version, opts = {}) {
         assert.strictEqual(evRisky.isTestedVersion, false);
         console.log(`  [✓] level=risky (v${evRisky.version})`);
 
+        // 2B. Range matching: any patch in 2.35.* and intermediate minors 2.14..2.35 are supported
+        console.log('\n2B. Major.minor range matching (2.35.* and 2.14..2.35)');
+        const evPatchInRange = evaluateSignatures({ version: '2.35.99', markers: sigFull.markers });
+        assert.strictEqual(evPatchInRange.level, 'full', '2.35.99 must be full (same 2.35 line)');
+        assert.strictEqual(evPatchInRange.isTestedVersion, true);
+        const evMidMinor = evaluateSignatures({ version: '2.28.3', markers: sigFull.markers });
+        assert.strictEqual(evMidMinor.level, 'full', '2.28.3 must be full (within 2.14..2.35 range)');
+        assert.strictEqual(evMidMinor.isTestedVersion, true);
+        const evBelowMin = evaluateSignatures({ version: '2.13.9', markers: sigFull.markers });
+        assert.strictEqual(evBelowMin.level, 'risky', '2.13.9 below minTestedVersion 2.14 must be risky');
+        assert.strictEqual(evBelowMin.isTestedVersion, false);
+        const evAboveMax = evaluateSignatures({ version: '2.36.0', markers: sigFull.markers });
+        assert.strictEqual(evAboveMax.level, 'risky', '2.36.0 above max tested 2.35 must be risky');
+        assert.strictEqual(evAboveMax.isTestedVersion, false);
+        console.log('  [✓] major.minor range [2.14..2.35] verified (2.35.99=full, 2.28.3=full, 2.13.9=risky, 2.36.0=risky)');
+
         // 3. Risky: tested version but critical marker lost (no dist/preload.js)
         console.log('\n3. Risky: critical marker lost (missing dist/preload.js)');
         const asarNoPreload = path.join(testDir, 'nopreload.asar');

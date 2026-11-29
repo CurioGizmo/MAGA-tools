@@ -38,11 +38,13 @@ const SOFT_MARKERS = [
     { id: 'ipc-handlers-anchor', kind: 'text', target: 'dist/ipcHandlers.js', needle: 'ide:is-installed', critical: false }
 ];
 
+const { isVersionSupported } = require('./version_checker');
+
 /**
  * Loads patch manifest (tested versions SSOT) without version_checker import
  * cycle: direct JSON read from the repo root.
  */
-function loadTestedVersions() {
+function loadManifestMeta() {
     const candidates = [
         path.join(__dirname, '..', 'patch_manifest.json'),
         path.join(__dirname, '..', '..', 'patch_manifest.json')
@@ -51,11 +53,20 @@ function loadTestedVersions() {
         try {
             if (fs.existsSync(p)) {
                 const manifest = JSON.parse(fs.readFileSync(p, 'utf8'));
-                if (Array.isArray(manifest.testedVersions)) return manifest.testedVersions;
+                if (Array.isArray(manifest.testedVersions)) {
+                    return {
+                        testedVersions: manifest.testedVersions,
+                        minTestedVersion: manifest.minTestedVersion || null
+                    };
+                }
             }
         } catch (_) {}
     }
-    return [];
+    return { testedVersions: [], minTestedVersion: null };
+}
+
+function loadTestedVersions() {
+    return loadManifestMeta().testedVersions;
 }
 
 /**
@@ -188,10 +199,10 @@ function collectAppSignatures(asarPath) {
  * Classifies compatibility level from signature statuses + tested versions.
  */
 function evaluateSignatures(signatures) {
-    const tested = loadTestedVersions();
+    const { testedVersions: tested, minTestedVersion } = loadManifestMeta();
     const version = signatures && signatures.version;
     const markers = (signatures && Array.isArray(signatures.markers)) ? signatures.markers : [];
-    const isTestedVersion = Boolean(version) && tested.includes(version);
+    const isTestedVersion = Boolean(version) && isVersionSupported(version, tested, minTestedVersion);
 
     let level = 'full';
     if (isAsarModuleMissing()) {
