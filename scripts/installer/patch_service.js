@@ -217,11 +217,17 @@ async function performPatch(status, skipTerminate = false) {
             (lostMarkers.length > 0 ? `; lost: ${lostMarkers.join(', ')}` : '')
     });
 
-    if (canary.level === 'risky' || canary.level === 'unknown') {
+    const hasLostCritical = canary.markers.some(
+        (m) => m.critical && (m.status === 'ABSENT' || m.status === 'CHANGED')
+    );
+    if (hasLostCritical) {
         console.warn(`\n\x1b[31m[Canary] ${_t('installer.canary_risky', { level: canary.level, ver: canary.version || 'unknown' })}\x1b[0m`);
         console.warn(`\x1b[31m${_t('installer.canary_risky_reason')}\x1b[0m`);
         recordPatchTelemetry({ kind: 'patch_done', antigravityVersion: patchVer, result: 'fail', detail: `canary level: ${canary.level}` });
         return false;
+    }
+    if (canary.level === 'risky' || canary.level === 'unknown') {
+        console.warn(`\n\x1b[33m[Canary] ${_t('installer.canary_risky', { level: canary.level, ver: canary.version || 'unknown' })}\x1b[0m`);
     }
 
     console.log(`\n${_t('installer.apply_header', { path: status.resourcesDir })}`);
